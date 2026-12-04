@@ -1,0 +1,54 @@
+{
+    "nodegroup": {
+        "nodegroupName": "online-boutique-eks-node-group",
+        "nodegroupArn": "arn:aws:eks:ap-south-1:011430490598:nodegroup/online-boutique-eks/online-boutique-eks-node-group/16d120f5-3afe-bc3e-d877-98a778b14b1d",
+        "clusterName": "online-boutique-eks",
+        "version": "1.33",
+        "releaseVersion": "1.33.13-20261119",
+        "createdAt": "2026-12-04T16:36:57.269000+00:00",
+        "modifiedAt": "2026-12-04T17:21:09.304000+00:00",
+        "status": "DELETING",
+        "capacityType": "ON_DEMAND",
+        "scalingConfig": {
+            "minSize": 1,
+            "maxSize": 3,
+            "desiredSize": 2
+        },
+        "instanceTypes": [
+            "t3.large"
+        ],
+        "subnets": [
+            "subnet-0d58e9fb72a3d484e",
+            "subnet-0b5ee0d1f810b6bba"
+        ],
+        "amiType": "AL2023_x86_64_STANDARD",
+        "nodeRole": "arn:aws:iam::011430490598:role/online-boutique-eks-node-role",
+        "resources": {
+            "autoScalingGroups": [
+                {
+                    "name": "eks-online-boutique-eks-node-group-16d120f5-3afe-bc3e-d877-98a778b14b1d"
+                }
+            ]
+        },
+        "diskSize": 20,
+        "health": {
+            "issues": [
+                {
+                    "code": "AsgInstanceLaunchFailures",
+                    "message": "Could not launch On-Demand Instances. InvalidParameterCombination - The specified instance type is not eligible for Free Tier. For a list of Free Tier instance types, run 'describe-instance-types' with the filter 'free-tier-eligible=true'. Launching EC2 instance failed.",
+                    "resourceIds": [
+                        "eks-online-boutique-eks-node-group-16d120f5-3afe-bc3e-d877-98a778b14b1d"
+                    ]
+                }
+            ]
+        },
+        "updateConfig": {
+            "maxUnavailable": 1
+        },
+        "tags": {
+            "Project": "Online-Boutique",
+            "Environment": "Dev",
+            "ManagedBy": "Terraform"
+        }
+    }
+}
