@@ -9,21 +9,20 @@ on:
         required: true
         type: string
 
-# Prevent simultaneous deployments of the same PR
 concurrency:
   group: aws-staging-pr-${{ inputs.pr_number }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  pull-requests: read
+  pull-requests: write
   id-token: write
   statuses: write
 
 jobs:
   deployment-tests:
+    name: Build and Deploy to AWS EKS
     runs-on: ubuntu-24.04
-
     environment: aws-staging
 
     env:
@@ -31,8 +30,7 @@ jobs:
       EKS_CLUSTER: online-boutique-eks
 
     steps:
-
-      # 1. Validate PR and get its latest commit
+      # 1. Validate PR and retrieve its latest commit
       - name: Resolve PR Number
         id: resolve
         env:
@@ -43,7 +41,7 @@ jobs:
 
           PR_NUMBER="$PR_NUMBER_INPUT"
 
-          if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
             echo "Invalid PR number"
             exit 1
           fi
@@ -82,43 +80,44 @@ jobs:
           ref: ${{ steps.resolve.outputs.pr_sha }}
           persist-credentials: false
 
-      # 3. Configure AWS credentials using OIDC
+      # 3. Configure AWS credentials using GitHub OIDC
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # 4. Verify AWS connection
+      # 4. Verify AWS identity
       - name: Verify AWS Identity
         run: |
+          set -euo pipefail
+
           aws sts get-caller-identity
 
-      # 5. Get AWS Account ID
-      - name: Get AWS Account ID
-        run: |
           ACCOUNT_ID=$(aws sts get-caller-identity \
             --query Account \
             --output text)
 
           echo "AWS_ACCOUNT_ID=$ACCOUNT_ID" >> "$GITHUB_ENV"
 
-      # 6. Login to Amazon ECR
+      # 5. Login to Amazon ECR
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
-      # 7. Setup Docker QEMU
+      # 6. Setup QEMU
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
-      # 8. Setup Docker Buildx
+      # 7. Setup Docker Buildx
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # 9. Install Skaffold
+      # 8. Install Skaffold
       - name: Install Skaffold
         run: |
-          curl -Lo skaffold \
+          set -euo pipefail
+
+          curl -fsSL -o skaffold \
             https://storage.googleapis.com/skaffold/releases/latest/skaffold-linux-amd64
 
           chmod +x skaffold
@@ -126,7 +125,7 @@ jobs:
 
           skaffold version
 
-      # 10. Cache Skaffold
+      # 9. Cache Skaffold
       - name: Cache Skaffold
         uses: actions/cache@v4
         with:
@@ -135,10 +134,10 @@ jobs:
           restore-keys: |
             skaffold-aws-${{ runner.os }}-
 
-      # 11. Create ECR repositories
+      # 10. Create ECR repositories
       - name: Create ECR Repositories
         run: |
-          set -e
+          set -euo pipefail
 
           SERVICES="
           adservice
@@ -152,6 +151,7 @@ jobs:
           productcatalogservice
           recommendationservice
           shippingservice
+          shoppingassistantservice
           "
 
           for SERVICE in $SERVICES; do
@@ -174,9 +174,11 @@ jobs:
 
           done
 
-      # 12. Connect to EKS
+      # 11. Connect to EKS
       - name: Connect to AWS EKS
         run: |
+          set -euo pipefail
+
           aws eks update-kubeconfig \
             --region "$AWS_REGION" \
             --name "$EKS_CLUSTER"
@@ -184,30 +186,29 @@ jobs:
           kubectl cluster-info
           kubectl get nodes
 
-      # 13. Create Kubernetes PR Namespace
+      # 12. Create PR namespace
       - name: Create Kubernetes Namespace
         run: |
+          set -euo pipefail
+
           kubectl create namespace "$NAMESPACE" \
             --dry-run=client -o yaml | kubectl apply -f -
 
           kubectl get namespace "$NAMESPACE"
 
-      # 14. Build and Deploy Online Boutique
+      # 13. Build and deploy application
       - name: Build and Deploy to AWS EKS
-        timeout-minutes: 30
+        timeout-minutes: 40
         run: |
-          set -e
+          set -euo pipefail
 
           ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
           IMAGE_TAG="pr-${PR_NUMBER}-${PR_SHA:0:7}"
 
-          echo "Building Docker images..."
           echo "ECR Registry: $ECR_REGISTRY"
           echo "Image Tag: $IMAGE_TAG"
           echo "Namespace: $NAMESPACE"
-
-          skaffold config set --global local-cluster false
 
           skaffold run \
             --default-repo="$ECR_REGISTRY/online-boutique" \
@@ -215,57 +216,49 @@ jobs:
             --namespace="$NAMESPACE" \
             -p network-policies
 
-      # 15. Wait for microservices
-      - name: Wait For Pods
-        timeout-minutes: 20
+      # 14. Wait for Kubernetes deployments
+      - name: Wait For Deployments
+        timeout-minutes: 25
         run: |
-          set -e
+          set -euo pipefail
 
-          DEPLOYMENTS="
-          redis-cart
-          adservice
-          cartservice
-          checkoutservice
-          currencyservice
-          emailservice
-          frontend
-          loadgenerator
-          paymentservice
-          productcatalogservice
-          recommendationservice
-          shippingservice
-          "
+          echo "Waiting for Kubernetes deployments..."
 
-          for DEPLOYMENT in $DEPLOYMENTS; do
+          DEPLOYMENTS=$(kubectl get deployments \
+            -n "$NAMESPACE" \
+            -o name)
+
+          if [[ -z "$DEPLOYMENTS" ]]; then
+            echo "No deployments found in $NAMESPACE"
+            exit 1
+          fi
+
+          while IFS= read -r DEPLOYMENT; do
 
             echo "Waiting for $DEPLOYMENT..."
 
-            kubectl rollout status \
-              deployment/"$DEPLOYMENT" \
+            kubectl rollout status "$DEPLOYMENT" \
               -n "$NAMESPACE" \
-              --timeout=1000s
+              --timeout=1200s
 
-          done
+          done <<< "$DEPLOYMENTS"
 
-          echo "All deployments are available"
+          echo "All deployments are ready"
 
           kubectl get pods -n "$NAMESPACE"
+          kubectl get services -n "$NAMESPACE"
 
-      # 16. Get External LoadBalancer DNS
+      # 15. Get AWS LoadBalancer URL
       - name: Get External URL
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
-          set -e
+          set -euo pipefail
 
-          get_external_url() {
-            kubectl get service frontend-external \
+          for i in {1..90}; do
+
+            EXTERNAL_HOST=$(kubectl get service frontend-external \
               -n "$NAMESPACE" \
-              -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
-          }
-
-          for i in {1..60}; do
-
-            EXTERNAL_HOST=$(get_external_url)
+              -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
 
             if [[ -n "$EXTERNAL_HOST" ]]; then
               break
@@ -287,11 +280,11 @@ jobs:
 
           echo "Application URL: $EXTERNAL_URL"
 
-      # 17. Application Smoke Test
+      # 16. Frontend smoke test
       - name: Smoke Test
         timeout-minutes: 10
         run: |
-          set -e
+          set -euo pipefail
 
           echo "Testing Online Boutique frontend..."
 
@@ -309,12 +302,14 @@ jobs:
 
           kubectl get pods -n "$NAMESPACE"
 
-      # 18. Comment Application URL on GitHub PR
+      # 17. Comment deployment URL on PR
       - name: Comment PR
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+
           gh pr comment "$PR_NUMBER" \
             --repo "$GITHUB_REPOSITORY" \
             --body "🚀 **AWS EKS Staging Deployment Successful**
@@ -329,12 +324,15 @@ jobs:
 
           Commit: ${PR_SHA}"
 
-      # 19. Report Deployment Status
+      # 18. Report final deployment status
       - name: Report Final Status
         if: always() && steps.resolve.outputs.pr_sha != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_SHA: ${{ steps.resolve.outputs.pr_sha }}
         run: |
+          set -euo pipefail
+
           STATE="success"
 
           if [[ "${{ job.status }}" != "success" ]]; then
