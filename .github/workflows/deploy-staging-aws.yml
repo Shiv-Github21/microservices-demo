@@ -1,4 +1,3 @@
-
 name: "Deploy Staging - AWS EKS"
 
 on:
