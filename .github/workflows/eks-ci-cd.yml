@@ -1,5 +1,4 @@
-
-name: Online Boutique - CI CD to AWS EKS
+name: Online Boutique - Docker CI
 
 on:
   push:
@@ -10,19 +9,8 @@ on:
 
 permissions:
   contents: read
-  id-token: write
-
-env:
-  DOCKERHUB_USERNAME: shivu212
-  AWS_REGION: ap-south-1
-  EKS_CLUSTER_NAME: online-boutique-eks
 
 jobs:
-
-  # ==========================
-  # CI: BUILD AND PUSH IMAGES
-  # ==========================
-
   build-and-push:
     name: Build and Push - ${{ matrix.service }}
     runs-on: ubuntu-latest
@@ -47,6 +35,24 @@ jobs:
       - name: Checkout Source Code
         uses: actions/checkout@v4
 
+      - name: Locate Dockerfile
+        id: dockerfile
+        shell: bash
+        run: |
+          SERVICE="${{ matrix.service }}"
+
+          DOCKERFILE=$(find "./src/$SERVICE" \
+            -type f -iname 'Dockerfile' | head -n 1)
+
+          if [ -z "$DOCKERFILE" ]; then
+            echo "ERROR: Dockerfile not found for $SERVICE"
+            find "./src/$SERVICE" -maxdepth 4 -type f
+            exit 1
+          fi
+
+          echo "Found Dockerfile: $DOCKERFILE"
+          echo "path=$DOCKERFILE" >> "$GITHUB_OUTPUT"
+
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -60,96 +66,12 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: ./src/${{ matrix.service }}
+          file: ${{ steps.dockerfile.outputs.path }}
           platforms: linux/amd64
           push: true
           tags: |
-            ${{ env.DOCKERHUB_USERNAME }}/${{ matrix.service }}:${{ github.sha }}
-            ${{ env.DOCKERHUB_USERNAME }}/${{ matrix.service }}:latest
+            shivu212/${{ matrix.service }}:${{ github.sha }}
+            shivu212/${{ matrix.service }}:latest
 
-  # ==========================
-  # CD: DEPLOY TO AWS EKS
-  # ==========================
-
-  deploy-to-eks:
-    name: Deploy to AWS EKS
-    runs-on: ubuntu-latest
-    needs: build-and-push
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v4
-
-      - name: Configure AWS Credentials using OIDC
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - name: Configure kubectl
-        run: |
-          aws eks update-kubeconfig \
-            --region $AWS_REGION \
-            --name $EKS_CLUSTER_NAME
-
-      - name: Verify EKS Connection
-        run: |
-          kubectl get nodes
-
-      - name: Apply Kubernetes Manifests
-        run: |
-          kubectl apply -f release/kubernetes-manifests.yaml
-
-      - name: Deploy Docker Hub Images to EKS
-        run: |
-          TAG="${GITHUB_SHA}"
-
-          services=(
-            adservice
-            cartservice
-            checkoutservice
-            currencyservice
-            emailservice
-            frontend
-            loadgenerator
-            paymentservice
-            productcatalogservice
-            recommendationservice
-            shippingservice
-          )
-
-          for service in "${services[@]}"; do
-            echo "Deploying $service"
-
-            kubectl set image deployment/$service \
-              $service=$DOCKERHUB_USERNAME/$service:$TAG
-          done
-
-      - name: Verify Deployment Rollouts
-        run: |
-          services=(
-            adservice
-            cartservice
-            checkoutservice
-            currencyservice
-            emailservice
-            frontend
-            loadgenerator
-            paymentservice
-            productcatalogservice
-            recommendationservice
-            shippingservice
-          )
-
-          for service in "${services[@]}"; do
-            kubectl rollout status deployment/$service \
-              --timeout=5m
-          done
-
-      - name: Verify Final Pods
-        run: |
-          kubectl get pods -o wide
-          kubectl get deployments
-          kubectl get services
-
-      - name: Deployment Successful
-        run: echo "Online Boutique successfully deployed to AWS EKS!"
+      - name: Build Complete
+        run: echo "Successfully built and pushed ${{ matrix.service }}"
