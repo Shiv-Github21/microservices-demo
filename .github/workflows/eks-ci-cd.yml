@@ -5,18 +5,26 @@ on:
     branches:
       - main
       - aws-terraform
+
+  pull_request:
+    branches:
+      - main
+      - aws-terraform
+
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+
   build-and-push:
     name: Build and Push - ${{ matrix.service }}
     runs-on: ubuntu-latest
 
     strategy:
       fail-fast: false
+
       matrix:
         service:
           - adservice
@@ -32,46 +40,74 @@ jobs:
           - shippingservice
 
     steps:
+
+      # 1. Checkout repository
       - name: Checkout Source Code
         uses: actions/checkout@v4
 
-      - name: Locate Dockerfile
-        id: dockerfile
+      # 2. Detect Dockerfile and build context
+      - name: Detect Dockerfile and Build Context
+        id: detect
         shell: bash
         run: |
           SERVICE="${{ matrix.service }}"
+          ROOT="src/$SERVICE"
 
-          DOCKERFILE=$(find "./src/$SERVICE" \
-            -type f -iname 'Dockerfile' | head -n 1)
+          echo "Checking $SERVICE"
 
-          if [ -z "$DOCKERFILE" ]; then
-            echo "ERROR: Dockerfile not found for $SERVICE"
-            find "./src/$SERVICE" -maxdepth 4 -type f
+          if [ ! -d "$ROOT" ]; then
+            echo "ERROR: Service directory not found: $ROOT"
             exit 1
           fi
 
-          echo "Found Dockerfile: $DOCKERFILE"
-          echo "path=$DOCKERFILE" >> "$GITHUB_OUTPUT"
+          DOCKERFILE=$(find "$ROOT" \
+            -type f \
+            -name Dockerfile \
+            | sort \
+            | head -n 1)
 
+          if [ -z "$DOCKERFILE" ]; then
+            echo "ERROR: Dockerfile not found for $SERVICE"
+            find "$ROOT" -maxdepth 4 -type f
+            exit 1
+          fi
+
+          CONTEXT=$(dirname "$DOCKERFILE")
+
+          echo "Dockerfile: $DOCKERFILE"
+          echo "Build context: $CONTEXT"
+
+          echo "dockerfile=$DOCKERFILE" >> "$GITHUB_OUTPUT"
+          echo "context=$CONTEXT" >> "$GITHUB_OUTPUT"
+
+      # 3. Setup Docker Buildx
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      # 4. Login to Docker Hub
       - name: Login to Docker Hub
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # 5. Build and Push Docker Image
       - name: Build and Push Docker Image
         uses: docker/build-push-action@v6
         with:
-          context: ./src/${{ matrix.service }}
-          file: ${{ steps.dockerfile.outputs.path }}
+          context: ${{ steps.detect.outputs.context }}
+          file: ${{ steps.detect.outputs.dockerfile }}
           platforms: linux/amd64
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
           tags: |
             shivu212/${{ matrix.service }}:${{ github.sha }}
             shivu212/${{ matrix.service }}:latest
 
+      # 6. Build status
       - name: Build Complete
-        run: echo "Successfully built and pushed ${{ matrix.service }}"
+        run: |
+          echo "Service: ${{ matrix.service }}"
+          echo "Docker Hub: shivu212/${{ matrix.service }}"
+          echo "Commit: ${{ github.sha }}"
+          echo "Build completed successfully!"
